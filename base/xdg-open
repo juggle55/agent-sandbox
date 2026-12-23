@@ -1,0 +1,12 @@
+#!/bin/sh
+# agent-sandbox: open links from the app in the host's browser.
+# The container has no browser of its own for this and no access to the host's D-Bus. It
+# writes the link into a pipe in its home instead. The launcher on the host reads it and
+# opens http and https addresses only. That is all the container can ask of the host.
+FIFO="$HOME/.agent-sandbox-open-url"
+case "$1" in
+  http://*|https://*) ;;
+  *) exit 1 ;;
+esac
+[ -p "$FIFO" ] || exit 1
+printf '%s\n' "$1" | timeout 2 tee "$FIFO" >/dev/null

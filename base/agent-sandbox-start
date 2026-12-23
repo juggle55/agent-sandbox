@@ -1,0 +1,85 @@
+#!/bin/sh
+# agent-sandbox: runs INSIDE the container as claudeuser and starts the agent's app
+# ($SANDBOX_APP, set by the agent's Dockerfile).
+# Only touches the container's /tmp and the container home. Nothing on the host, nothing in /run.
+set -eu
+: "${SANDBOX_APP:?SANDBOX_APP isn't set in the image}"
+
+# Runtime directory in the container's /tmp
+export XDG_RUNTIME_DIR="/tmp/runtime-$(id -u)"
+mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+
+# Private D-Bus with a randomly named socket in that directory (no fixed path, nothing gets
+# deleted). The host's bus is out of reach, and with it the host's keyring.
+DBUS_SESSION_BUS_ADDRESS="$(dbus-daemon --session --fork --nopidfile --print-address=1 --address="unix:dir=$XDG_RUNTIME_DIR")"
+export DBUS_SESSION_BUS_ADDRESS
+
+# Private keyring in the container home (~/.local/share/keyrings); it holds the login.
+# On first start a random password is created and stored next to it, so a password prompt
+# never appears. What protects it is the data folder on the host itself.
+KEYRINGS="$HOME/.local/share/keyrings"
+PASSFILE="$HOME/.local/share/agent-sandbox-keyring-pass"
+# The file's name from before the project covered more than Claude
+OLD_PASSFILE="$HOME/.local/share/claude-sandbox-keyring-pass"
+mkdir -p "$HOME/.local/share"
+mkdir -p -m 700 "$KEYRINGS"
+printf 'login' > "$KEYRINGS/default"      # always store the login in the "login" keyring
+
+login_unlocked() {
+  gdbus call --session -d org.freedesktop.secrets -o /org/freedesktop/secrets/collection/login \
+    -m org.freedesktop.DBus.Properties.Get org.freedesktop.Secret.Collection Locked 2>/dev/null |
+    grep -q false
+}
+unlock_with() { gnome-keyring-daemon --replace --unlock --components=secrets < "$1" >/dev/null 2>&1; }
+
+if [ -s "$KEYRINGS/login.keyring" ]; then
+  # Use whichever stored password opens the existing keyring; it becomes $PASSFILE.
+  ok=""
+  for f in "$PASSFILE" "$OLD_PASSFILE"; do
+    [ -s "$f" ] || continue
+    unlock_with "$f"
+    if login_unlocked; then ok="$f"; break; fi
+  done
+  if [ "$ok" = "$OLD_PASSFILE" ]; then
+    if [ -e "$PASSFILE" ]; then mv "$PASSFILE" "$PASSFILE.unused-$(date +%Y%m%d-%H%M%S)"; fi
+    mv "$OLD_PASSFILE" "$PASSFILE"
+  elif [ -z "$ok" ]; then
+    # No stored password fits (e.g. the keyring was created through a prompt): move it aside,
+    # never delete it, and start a new one. The apps then ask you to sign in again.
+    echo "agent-sandbox: no stored password opens the keyring, moving it aside" >&2
+    mv "$KEYRINGS" "$KEYRINGS.old-$(date +%Y%m%d-%H%M%S)"
+    mkdir -p -m 700 "$KEYRINGS"; printf 'login' > "$KEYRINGS/default"
+    if [ -e "$PASSFILE" ]; then mv "$PASSFILE" "$PASSFILE.unused-$(date +%Y%m%d-%H%M%S)"; fi
+  fi
+elif [ ! -s "$PASSFILE" ] && [ -s "$OLD_PASSFILE" ]; then
+  mv "$OLD_PASSFILE" "$PASSFILE"
+fi
+if [ ! -s "$PASSFILE" ]; then
+  (umask 077; tr -dc 'A-Za-z0-9' </dev/urandom | head -c 32 > "$PASSFILE")
+fi
+# (Re)start the keyring with that password; on first start this creates the login keyring.
+login_unlocked || unlock_with "$PASSFILE"
+
+# Optional step the agent's image wants before its app starts. If it fails, the app still starts.
+PRE_START=/usr/local/lib/agent-sandbox/pre-start
+if [ -x "$PRE_START" ]; then
+  "$PRE_START" || echo "agent-sandbox: $PRE_START failed, starting the app anyway" >&2
+fi
+
+# Extra switches the agent's image asks for (SANDBOX_APP_ARGS, plain words separated by spaces)
+set -f
+# shellcheck disable=SC2086
+set -- ${SANDBOX_APP_ARGS:-} "$@"
+set +f
+
+# Chromium's own sandbox needs to chroot inside a user namespace of its own. install.sh
+# allows that (seccomp.json); without it the start fails with "Zygote process exited
+# prematurely", so fall back to --no-sandbox and leave the isolation to the container.
+if ! unshare -Urpn --fork chroot / true 2>/dev/null; then
+  echo "agent-sandbox: Chromium's sandbox isn't available, starting with --no-sandbox" >&2
+  set -- --no-sandbox "$@"
+fi
+
+# Native Wayland.
+# The file chooser doesn't come from the app but from Nautilus's portal (see Dockerfile).
+exec "$SANDBOX_APP" --ozone-platform=wayland --enable-features=WaylandWindowDecorations "$@"

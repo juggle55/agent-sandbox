@@ -1,0 +1,25 @@
+#!/bin/sh
+# agent-sandbox: container entrypoint. Runs as claudeuser and starts the command; if you turned
+# on "containers for tests" (SANDBOX_CONTAINERS), it starts a Podman service first.
+#
+# With that option the container holds SETUID and SETGID, which Podman needs to give containers
+# more than one user ID. Only the Podman service gets them. The app loses them here and talks
+# to the service through its socket (CONTAINER_HOST, DOCKER_HOST).
+set -eu
+
+# This script may hold those capabilities. The image's PATH starts with /opt/nvm, which the
+# agent can write to, so use a fixed one here; the app gets PATH back.
+app_path="$PATH"
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+if [ "${SANDBOX_CONTAINERS:-0}" = 1 ]; then
+  # A tmpfs, so it is empty after every start, as Podman expects after a reboot
+  run="${SANDBOX_PODMAN_DIR:?}/service"
+  mkdir -p -m 700 "$run"
+  env -u CONTAINER_HOST -u DOCKER_HOST -u DBUS_SESSION_BUS_ADDRESS \
+    XDG_RUNTIME_DIR="$run" \
+    setsid podman system service --time=0 "unix://$run/podman.sock" \
+    </dev/null >"$run/service.log" 2>&1 &
+fi
+
+exec setpriv --inh-caps=-all --ambient-caps=-all -- env PATH="$app_path" "$@"

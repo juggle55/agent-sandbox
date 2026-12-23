@@ -1,0 +1,43 @@
+# agent-sandbox: container settings every agent shares. Displayed on the host's Wayland session.
+#
+# Don't start this file on its own: install.sh writes a second compose file per agent with
+# its image, name, data folders, network block and further settings, and creates a
+# launcher that uses both. See README.md.
+#
+# What a container gets from the host, here and in the generated file:
+#   - the Wayland socket as a single file (display only)
+#   - the time zone (read-only)
+#   - <data folder>/home       as its home (app data, login, settings)
+#   - <data folder>/workspace  as its working folder
+# No host D-Bus (so no access to your keyring), no /run, no other host folders.
+
+x-podman:
+  in_pod: false                      # just the container, no pod around it (podman-compose)
+
+services:
+  sandbox:
+    init: true                       # reaps Electron's child processes
+
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges
+      - label=disable                # SELinux would block the Wayland socket otherwise
+      # install.sh adds seccomp.json (chroot inside own user namespaces) and the /proc unmask
+      # that Chromium's and bubblewrap's sandboxes need. Never seccomp=unconfined.
+
+    shm_size: 2g                     # Chromium needs more than the default 64 MB
+
+    environment:
+      WAYLAND_DISPLAY: /tmp/wayland-host     # absolute path of the mounted socket (see below)
+      XDG_SESSION_TYPE: wayland
+      XDG_CURRENT_DESKTOP: GNOME             # makes the apps use the keyring in the container
+      ELECTRON_OZONE_PLATFORM_HINT: wayland
+      # No GTK_THEME: it breaks libadwaita's look (file chooser). Dark mode is set in the image.
+      XCURSOR_THEME: ${XCURSOR_THEME:-Adwaita}
+      XCURSOR_SIZE: ${XCURSOR_SIZE:-24}
+
+    volumes:
+      # The host's Wayland socket, just this one file, at /tmp in the container
+      - ${XDG_RUNTIME_DIR}/${WAYLAND_DISPLAY:-wayland-0}:/tmp/wayland-host
+      - /etc/localtime:/etc/localtime:ro

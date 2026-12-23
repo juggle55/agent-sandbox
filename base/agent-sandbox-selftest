@@ -1,0 +1,83 @@
+#!/bin/sh
+# agent-sandbox: run by install.sh in a throwaway container with the real settings.
+# Fails unless the sandbox user holds no capabilities and, with the home network block on,
+# every blocked range leads nowhere. Warns if the internet can't be reached, and says whether the sandboxes inside the container work.
+set -u
+fail=0
+
+caps="$(awk '$1 == "CapEff:" {print $2}' /proc/self/status)"
+if [ "$caps" != 0000000000000000 ]; then
+  echo "The sandbox user has capabilities: $caps" >&2
+  fail=1
+fi
+
+# true if the kernel's route to $1 leads to the gateway that doesn't exist
+blocked() {
+  case "$(ip route get "$1" 2>&1)" in *" via ${SANDBOX_DEAD_GW:-none} "*) return 0 ;; esac
+  return 1
+}
+
+if [ "${SANDBOX_BLOCKED_NETS:-}" ]; then
+  # The container's own network may lie inside a blocked range; it stays reachable on purpose.
+  own="$(ip -4 -o addr show scope global | awk '{print $4}')"
+  for net in $SANDBOX_BLOCKED_NETS; do
+    # an address in the range outside the container's own network: first, middle or last
+    addr="$(python3 -c '
+import ipaddress, sys
+net = ipaddress.ip_network(sys.argv[1])
+own = [ipaddress.ip_interface(a).network for a in sys.argv[2:]]
+for a in (net[1], net[net.num_addresses // 2], net[-2]):
+    if not any(a in o for o in own):
+        print(a); break
+' "$net" $own)"
+    if [ -z "$addr" ]; then continue; fi
+    if ! blocked "$addr"; then
+      echo "Not blocked: $net ($(ip route get "$addr" 2>&1 | head -n1))" >&2
+      fail=1
+    fi
+  done
+fi
+
+if [ "$fail" = 0 ]; then
+  if curl -fsS --max-time 15 -o /dev/null "${SANDBOX_CHECK_URL:-https://deb.debian.org/debian/}"; then
+    echo "    Internet reachable."
+  else
+    echo "    Warning: the internet was not reachable during the test." >&2
+  fi
+fi
+# Sandboxes inside the container. Only notes: without them the apps fall back to
+# --no-sandbox, as before, and the container still isolates the host.
+if unshare -Urpn --fork chroot / true 2>/dev/null; then
+  echo "    Chromium's sandbox available."
+else
+  echo "    Note: Chromium's sandbox isn't available, the app runs with --no-sandbox." >&2
+fi
+if bwrap --ro-bind / / --dev /dev --proc /proc --unshare-all --die-with-parent true 2>/dev/null; then
+  echo "    bubblewrap available (e.g. Claude Code's sandbox)."
+else
+  echo "    Note: bubblewrap can't run, sandboxes built on it (Claude Code's) aren't available." >&2
+fi
+# Landlock (e.g. Abacus AI's sandbox): landlock_create_ruleset(NULL, 0, VERSION) returns the
+# ABI version; syscall 444 on x86_64 and arm64
+if v="$(python3 -I -c 'import ctypes, sys
+v = ctypes.CDLL(None, use_errno=True).syscall(444, None, 0, 1)
+print(v) if v > 0 else sys.exit(1)' 2>/dev/null)"; then
+  echo "    Landlock available (ABI $v)."
+else
+  echo "    Note: Landlock isn't available, sandboxes built on it (Abacus AI's) aren't." >&2
+fi
+# Containers for tests: a small image from Docker Hub whose command switches to another user
+# (needs more than one user ID) in the default network (needs /dev/net/tun)
+if [ "${SANDBOX_CONTAINERS:-0}" = 1 ]; then
+  sock="$SANDBOX_PODMAN_DIR/service/podman.sock"
+  i=0
+  while [ ! -S "$sock" ] && [ "$i" -lt 40 ]; do sleep 0.5; i=$((i + 1)); done
+  if out="$(timeout 90 podman run --rm docker.io/library/alpine:latest su nobody -s /bin/sh -c 'id -u' 2>&1)"; then
+    echo "    Containers for tests available."
+  else
+    echo "    Note: containers for tests don't work:" >&2
+    { printf '%s\n' "$out" | tail -n 4; tail -n 4 "$SANDBOX_PODMAN_DIR/service/service.log"; } 2>&1 |
+      sed 's/^/      /' >&2
+  fi
+fi
+exit "$fail"
