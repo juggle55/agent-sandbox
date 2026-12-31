@@ -208,7 +208,8 @@ not used by another agent, optionally the window's `APP_ID`) and a `Dockerfile` 
 `SANDBOX_APP` to the program name (and, if needed, `SANDBOX_APP_ARGS` to extra switches for
 it). An executable
 `/usr/local/lib/agent-sandbox/pre-start` in the image runs before every start of the app. The
-app's own `.desktop` file provides icon and link types. `./install.sh --agent <name>` then
+app's own `.desktop` file provides the icon and the app's own link types (such as `claude://`;
+`http`, `https` and file types are left out). `./install.sh --agent <name>` then
 does the rest.
 
 ### Containers for tests
