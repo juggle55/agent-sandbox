@@ -11,13 +11,14 @@ Supported agents:
 | [Claude Desktop](https://claude.com/download) | `agents/claude` | Anthropic's apt repository (GPG-signed) |
 | [Abacus AI Desktop](https://desktop.abacus.ai) | `agents/abacus` | Abacus's update feed (size and SHA-512 checked) |
 | [ChatGPT Desktop](https://learn.chatgpt.com/codex/linux/linux-app) with Codex (preview) | `agents/chatgpt` | OpenAI's apt repository (GPG-signed) |
+| [Google Antigravity](https://antigravity.google) | `agents/antigravity` | Google's apt repository (GPG-signed) |
 
 Each agent gets its own container, data folder, network and launcher, so one agent can't
 read another's login or files. The apps show up as normal windows on your Wayland desktop,
 with their own icons.
 
 > **Unofficial.** This is a community project, not affiliated with or endorsed by Anthropic,
-> Abacus.AI or OpenAI. The apps are downloaded from their makers while the images are built; they
+> Abacus.AI, OpenAI or Google. The apps are downloaded from their makers while the images are built; they
 > aren't redistributed here, and their own terms apply.
 
 ## Why
@@ -70,7 +71,7 @@ It asks which agent to install, then, on the first run, a few questions for all 
 
 It then builds the shared base image and the agent's image, checks the sandbox in a
 throwaway container and adds the agent to your app menu ("Claude Sandbox", "Abacus AI
-Sandbox", "ChatGPT Sandbox"). Answers are saved in `~/.config/agent-sandbox/config` and
+Sandbox", "ChatGPT Sandbox", "Antigravity Sandbox"). Answers are saved in `~/.config/agent-sandbox/config` and
 `~/.config/<agent>-sandbox/config`.
 
 Keep the project folder outside every data folder: the launchers read `compose.yaml` from
@@ -201,6 +202,12 @@ the internet are reachable.
   then restart the app (not tested with an account yet; ChatGPT may first want device codes
   allowed in its security settings):
   `podman exec -it chatgpt-sandbox /usr/lib/chatgpt/resources/codex login --device-auth`
+- **Google Antigravity** is the desktop app (`antigravity-app`), not the separate IDE. It comes
+  from Google's apt repository; the build stops unless the repository key has the expected
+  fingerprint. Google uses that key for all repositories on its Artifact Registry.
+  Sign in with "Continue with Google", then "Trouble signing in? Enter authorization code": the
+  page that opens then shows a code to paste into the app. The first page returns to a port on
+  `localhost`, which your browser can't reach in the container (not tested with an account yet).
 
 ### Adding an agent
 
