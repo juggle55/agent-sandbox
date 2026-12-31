@@ -396,7 +396,7 @@ build_agent() {
   local old_image
   old_image="$(image_id "$IMAGE")"
   # no --pull: the base image exists only locally (it was just built with --pull)
-  podman build -t "$IMAGE" \
+  podman build --format docker -t "$IMAGE" \
     --build-arg "BASE_IMAGE=$BASE_IMAGE" --build-arg "BUILD_DATE=$(date +%F)" \
     "$PROJECT_DIR/agents/${NAME%-sandbox}"
 
@@ -743,7 +743,9 @@ mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
 
 info "Building the base image (from $PROJECT_DIR/base)"
 OLD_BASE="$(image_id "$BASE_IMAGE")"
-podman build --pull -t "$BASE_IMAGE" \
+# --format docker: the OCI format has no SHELL, some Podman versions then ignore the Dockerfile's
+# (bash with pipefail) and use sh
+podman build --pull --format docker -t "$BASE_IMAGE" \
   --build-arg "BUILD_DATE=$(date +%F)" \
   --build-arg "USER_UID=$(id -u)" --build-arg "USER_GID=$(id -g)" \
   --build-arg "COLOR_SCHEME=$COLOR_SCHEME" --build-arg "BUTTON_LAYOUT=$BUTTON_LAYOUT" \
