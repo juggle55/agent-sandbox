@@ -196,9 +196,11 @@ the internet are reachable.
   address for it; its fingerprint is the one in OpenAI's `install-arch.sh`. If OpenAI changes
   the key, the build stops. OpenAI calls the Linux app a preview and its native Wayland support
   experimental. Elsewhere the app can fall back to XWayland; the container has none.
-  **Not tested yet:** starting the app and signing in. If the sign-in page ends at a
-  `localhost` address, it can't get back into the container, because your browser runs on the
-  host.
+  The normal sign-in ends at `127.0.0.1:1455`, which your browser looks for on the host, so it
+  can't get back into the container. Sign in with a device code instead, while the app is open,
+  then restart the app (not tested with an account yet; ChatGPT may first want device codes
+  allowed in its security settings):
+  `podman exec -it chatgpt-sandbox /usr/lib/chatgpt/resources/codex login --device-auth`
 
 ### Adding an agent
 
