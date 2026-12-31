@@ -72,6 +72,12 @@ set -f
 set -- ${SANDBOX_APP_ARGS:-} "$@"
 set +f
 
+# Apps that aren't built with Electron (the image sets SANDBOX_APP_SOCKET) don't know the
+# switches below.
+if [ -n "${SANDBOX_APP_SOCKET:-}" ]; then
+  exec "$SANDBOX_APP" "$@"
+fi
+
 # Chromium's own sandbox needs to chroot inside a user namespace of its own. install.sh
 # allows that (seccomp.json); without it the start fails with "Zygote process exited
 # prematurely", so fall back to --no-sandbox and leave the isolation to the container.

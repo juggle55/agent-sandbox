@@ -574,13 +574,23 @@ url_watcher() {
 }
 
 # Passes the call to the running app once it is ready (waits at most 60 s).
-# Ready = the SingletonSocket of the Electron app in the container accepts connections.
+# Ready = the SingletonSocket of the Electron app in the container accepts connections, or for
+# other apps the socket in XDG_RUNTIME_DIR that the image names (SANDBOX_APP_SOCKET, a pattern).
 # Started too early, the call would become the main app itself, without the D-Bus and
 # keyring from agent-sandbox-start.
 in_app() {
   trap - ERR
   exec podman exec --user claudeuser -e HOME=/home/claudeuser "$NAME" sh -c '
+    if [ -n "${SANDBOX_APP_SOCKET:-}" ]; then
+      export XDG_RUNTIME_DIR="/tmp/runtime-$(id -u)"     # as in agent-sandbox-start
+    fi
     ready() {
+      if [ -n "${SANDBOX_APP_SOCKET:-}" ]; then
+        for s in "$XDG_RUNTIME_DIR"/$SANDBOX_APP_SOCKET; do
+          grep -qF -- "$s" /proc/net/unix && return 0
+        done
+        return 1
+      fi
       for l in "$HOME"/.config/*/SingletonSocket; do
         s="$(readlink "$l")" && grep -qF -- "$s" /proc/net/unix && return 0
       done
@@ -592,7 +602,9 @@ in_app() {
       if [ "$i" -gt 120 ]; then echo "The app is not ready after 60 s." >&2; exit 1; fi
       sleep 0.5
     done
-    if ! unshare -Urpn --fork chroot / true 2>/dev/null; then set -- --no-sandbox "$@"; fi
+    if [ -z "${SANDBOX_APP_SOCKET:-}" ] && ! unshare -Urpn --fork chroot / true 2>/dev/null; then
+      set -- --no-sandbox "$@"
+    fi
     exec setpriv --inh-caps=-all --ambient-caps=-all -- "$SANDBOX_APP" "$@"' sh "$@"
 }
 
