@@ -396,7 +396,7 @@ build_agent() {
   local old_image
   old_image="$(image_id "$IMAGE")"
   # no --pull: the base image exists only locally (it was just built with --pull)
-  podman build -t "$IMAGE" \
+  podman build --format docker -t "$IMAGE" \
     --build-arg "BASE_IMAGE=$BASE_IMAGE" --build-arg "BUILD_DATE=$(date +%F)" \
     "$PROJECT_DIR/agents/${NAME%-sandbox}"
 
@@ -443,6 +443,21 @@ build_agent() {
   fi
 }
 
+# From a MimeType= line only the app's own link types (claude://, codex://). An app may also ask
+# for http, https or file types (ChatGPT does): it would become your default browser, and files
+# from outside the workspace can't be opened in the container anyway.
+own_link_types() {
+  local types t out=""
+  IFS=';' read -ra types <<< "$1"
+  for t in "${types[@]}"; do
+    case "$t" in
+      x-scheme-handler/http|x-scheme-handler/https|x-scheme-handler/mailto|x-scheme-handler/file|x-scheme-handler/ftp) ;;
+      x-scheme-handler/*) out+="$t;" ;;
+    esac
+  done
+  echo "$out"
+}
+
 install_launcher() {
   info "Taking the desktop entry and icon from the image"
   local app src_desktop src_content icon_name mimetype categories src_icon icon_dest app_id
@@ -454,7 +469,7 @@ install_launcher() {
   # first match = [Desktop Entry] section
   field() { printf '%s\n' "$src_content" | sed -n "/^$1=/{s///p;q}"; }
   icon_name="$(field Icon)"
-  mimetype="$(field MimeType)"
+  mimetype="$(own_link_types "$(field MimeType)")"
   categories="$(field Categories)"
 
   # Window app ID (GNOME matches window and dock icon by it). Order: APP_ID from you >
@@ -743,7 +758,9 @@ mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
 
 info "Building the base image (from $PROJECT_DIR/base)"
 OLD_BASE="$(image_id "$BASE_IMAGE")"
-podman build --pull -t "$BASE_IMAGE" \
+# --format docker: the OCI format has no SHELL, some Podman versions then ignore the Dockerfile's
+# (bash with pipefail) and use sh
+podman build --pull --format docker -t "$BASE_IMAGE" \
   --build-arg "BUILD_DATE=$(date +%F)" \
   --build-arg "USER_UID=$(id -u)" --build-arg "USER_GID=$(id -g)" \
   --build-arg "COLOR_SCHEME=$COLOR_SCHEME" --build-arg "BUTTON_LAYOUT=$BUTTON_LAYOUT" \

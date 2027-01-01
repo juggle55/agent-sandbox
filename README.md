@@ -10,13 +10,15 @@ Supported agents:
 |---|---|---|
 | [Claude Desktop](https://claude.com/download) | `agents/claude` | Anthropic's apt repository (GPG-signed) |
 | [Abacus AI Desktop](https://desktop.abacus.ai) | `agents/abacus` | Abacus's update feed (size and SHA-512 checked) |
+| [ChatGPT Desktop](https://learn.chatgpt.com/codex/linux/linux-app) with Codex (preview) | `agents/chatgpt` | OpenAI's apt repository (GPG-signed) |
+| [Google Antigravity](https://antigravity.google) | `agents/antigravity` | Google's apt repository (GPG-signed) |
 
 Each agent gets its own container, data folder, network and launcher, so one agent can't
-read the other's login or files. The apps show up as normal windows on your Wayland desktop,
+read another's login or files. The apps show up as normal windows on your Wayland desktop,
 with their own icons.
 
-> **Unofficial.** This is a community project, not affiliated with or endorsed by Anthropic
-> or Abacus.AI. The apps are downloaded from their makers while the images are built; they
+> **Unofficial.** This is a community project, not affiliated with or endorsed by Anthropic,
+> Abacus.AI, OpenAI or Google. The apps are downloaded from their makers while the images are built; they
 > aren't redistributed here, and their own terms apply.
 
 ## Why
@@ -41,7 +43,7 @@ agent-sandbox limits that:
 
 - Linux with a **Wayland** session (GNOME works best; X11 isn't supported)
 - **Podman** (rootless, nothing runs as root) with `podman-compose`. Docker isn't supported.
-- x86_64 or arm64, about 3 GB of disk space for the base image plus about 1 GB per agent
+- x86_64 or arm64, about 3 GB of disk space for the base image plus 1 to 2 GB per agent
 
 ## Install
 
@@ -69,7 +71,7 @@ It asks which agent to install, then, on the first run, a few questions for all 
 
 It then builds the shared base image and the agent's image, checks the sandbox in a
 throwaway container and adds the agent to your app menu ("Claude Sandbox", "Abacus AI
-Sandbox"). Answers are saved in `~/.config/agent-sandbox/config` and
+Sandbox", "ChatGPT Sandbox", "Antigravity Sandbox"). Answers are saved in `~/.config/agent-sandbox/config` and
 `~/.config/<agent>-sandbox/config`.
 
 Keep the project folder outside every data folder: the launchers read `compose.yaml` from
@@ -190,6 +192,22 @@ the internet are reachable.
   Its voice assistant is turned off before every start: while it is on, closing the window only
   hides it and the container keeps running, and without microphone, tray and global shortcuts
   it can't work in the container anyway.
+- **ChatGPT Desktop** (with Codex) comes from OpenAI's apt repository. The repository key is
+  part of this project (`agents/chatgpt/openai-chatgpt.asc`), because OpenAI has no lasting
+  address for it; its fingerprint is the one in OpenAI's `install-arch.sh`. If OpenAI changes
+  the key, the build stops. OpenAI calls the Linux app a preview and its native Wayland support
+  experimental. Elsewhere the app can fall back to XWayland; the container has none.
+  The normal sign-in ends at `127.0.0.1:1455`, which your browser looks for on the host, so it
+  can't get back into the container. Sign in with a device code instead, while the app is open,
+  then restart the app (not tested with an account yet; ChatGPT may first want device codes
+  allowed in its security settings):
+  `podman exec -it chatgpt-sandbox /usr/lib/chatgpt/resources/codex login --device-auth`
+- **Google Antigravity** is the desktop app (`antigravity-app`), not the separate IDE. It comes
+  from Google's apt repository; the build stops unless the repository key has the expected
+  fingerprint. Google uses that key for all repositories on its Artifact Registry.
+  Sign in with "Continue with Google", then "Trouble signing in? Enter authorization code": the
+  page that opens then shows a code to paste into the app. The first page returns to a port on
+  `localhost`, which your browser can't reach in the container (not tested with an account yet).
 
 ### Adding an agent
 
@@ -199,7 +217,8 @@ not used by another agent, optionally the window's `APP_ID`) and a `Dockerfile` 
 `SANDBOX_APP` to the program name (and, if needed, `SANDBOX_APP_ARGS` to extra switches for
 it). An executable
 `/usr/local/lib/agent-sandbox/pre-start` in the image runs before every start of the app. The
-app's own `.desktop` file provides icon and link types. `./install.sh --agent <name>` then
+app's own `.desktop` file provides the icon and the app's own link types (such as `claude://`;
+`http`, `https` and file types are left out). `./install.sh --agent <name>` then
 does the rest.
 
 ### Containers for tests
@@ -298,6 +317,7 @@ App logs are in `<data folder>/home/.config/<app name>/logs/`.
 | `agents/<name>/agent.conf` | name in the menu, network of the agent |
 | `agents/<name>/Dockerfile` | adds the app to the base image |
 | `agents/abacus/install-abacus-desktop` | downloads and checks Abacus AI Desktop |
+| `agents/chatgpt/openai-chatgpt.asc` | key of OpenAI's apt repository |
 | `agents/abacus/pre-start` | turns off Abacus's voice assistant, so closing the window ends the app |
 
 Generated by `install.sh`: `~/.config/agent-sandbox/config` (shared settings),
