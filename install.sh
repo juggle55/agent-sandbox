@@ -40,8 +40,10 @@ Options:
                   Without it you are asked; with --yes, all installed agents are updated.
   --reconfigure   ask the questions again
   --yes, -y       don't ask; use saved answers or the defaults
-  --uninstall     remove launcher, container, image and settings of the agents (all of them
-                  without --agent). Your data folders stay.
+  --uninstall     remove launcher, container, image and settings of an agent. Without --agent
+                  you are asked which; with --yes, all of them. Your data folders stay.
+  --purge         with --uninstall: also delete the container home (login, settings, history).
+                  The workspace with your files always stays.
   --help, -h      show this help
 EOF
 }
@@ -123,6 +125,7 @@ AGENTS=()
 RECONFIGURE=0
 ASSUME_YES=0
 UNINSTALL=0
+PURGE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --agent) [ $# -ge 2 ] || { usage >&2; exit 2; }; AGENTS+=("$2"); shift ;;
@@ -130,12 +133,14 @@ while [ $# -gt 0 ]; do
     --reconfigure) RECONFIGURE=1 ;;
     --yes|-y) ASSUME_YES=1 ;;
     --uninstall) UNINSTALL=1 ;;
+    --purge) PURGE=1 ;;
     --help|-h) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
   esac
   shift
 done
 for a in "${AGENTS[@]}"; do load_agent "$a"; done     # unknown names stop here
+[ "$PURGE" = 0 ] || [ "$UNINSTALL" = 1 ] || die "--purge only works together with --uninstall"
 
 interactive() { [ "$ASSUME_YES" = 0 ] && [ -t 0 ]; }
 
@@ -269,33 +274,87 @@ check_podman() {
 
 # --- Uninstall ------------------------------------------------------------------------------
 
+# Removes an image; says so if it stays (e.g. because another container uses it)
+remove_image() {
+  podman image exists "$1" || return 0
+  podman rmi "$1" >/dev/null 2>&1 || echo "    Image $1 is still in use and stays." >&2
+}
+
+# Links such as claude:// that install_launcher bound to the launcher. Only lines that name
+# nothing but this launcher.
+remove_link_types() {
+  local list="$CONFIG_ROOT/mimeapps.list"
+  [ -f "$list" ] || return 0
+  sed -i --follow-symlinks "\|^x-scheme-handler/[^=]*=$NAME\.desktop;\{0,1\}\$|d" "$list"
+}
+
+# Deletes the container home in a data folder, never the workspace next to it. Containers for
+# tests leave files of other user IDs there, which only "podman unshare" can delete.
+purge_home() {
+  local dir
+  [ -d "$1/home" ] || return 0
+  dir="$(realpath "$1/home")"
+  # never a folder that holds your own home, this project or the workspace
+  case "$(realpath "$HOME")/" in "$dir"/*) die "$dir contains your home directory and stays." ;; esac
+  case "$PROJECT_DIR/" in "$dir"/*) die "$dir contains this project and stays." ;; esac
+  case "$(realpath -m "$1/workspace")/" in "$dir"/*) die "$dir contains the workspace and stays." ;; esac
+  info "Deleting $dir"
+  podman unshare rm -rf --one-file-system -- "$dir" 2>/dev/null ||
+    rm -rf --one-file-system -- "$dir" ||
+    echo "    Some files could not be deleted, see above." >&2
+}
+
 uninstall() {
-  local agents=("${AGENTS[@]}") a ok data_dirs=() d
+  local agents=("${AGENTS[@]}") a ok d choice options=() data_dirs=() homes=()
   if [ "${#agents[@]}" -eq 0 ]; then mapfile -t agents < <(installed_agents); fi
-  if [ "${#agents[@]}" -eq 0 ]; then echo "No agent is installed."; fi
-  if interactive && [ "${#agents[@]}" -gt 0 ]; then
-    ask_yes ok "Remove launcher, container, image and settings of: ${agents[*]}? Your data folders stay." no
-    [ "$ok" = yes ] || exit 0
+  if [ "${#agents[@]}" -eq 0 ]; then echo "No agent is installed."; return 0; fi
+  # several installed and none named with --agent: ask which
+  if interactive && [ "${#AGENTS[@]}" -eq 0 ] && [ "${#agents[@]}" -gt 1 ]; then
+    for a in "${agents[@]}"; do load_agent "$a"; options+=("$a=$A_LABEL"); done
+    ask_choice choice "Uninstall which agent?" "${agents[0]}" "${options[@]}" "all=All of them"
+    if [ "$choice" != all ]; then agents=("$choice"); fi
   fi
+  for a in "${agents[@]}"; do
+    d="$(agent_data_dir "$a")"
+    if [ -n "$d" ]; then data_dirs+=("$d"); fi
+    if [ -n "$d" ] && [ -d "$d/home" ]; then homes+=("$d/home"); fi
+  done
+
+  if interactive; then
+    ask_yes ok "Remove launcher, container, image and settings of: ${agents[*]}?" no
+    [ "$ok" = yes ] || { echo "Nothing was removed."; return 0; }
+    if [ "${#homes[@]}" -gt 0 ]; then
+      echo
+      echo "The container home holds login, settings, history and caches:"
+      printf '  %s\n' "${homes[@]}"
+      ask_yes ok "Delete it as well? This can't be undone. Your workspace stays." no
+      if [ "$ok" = yes ]; then PURGE=1; else PURGE=0; fi
+    fi
+  elif [ "$ASSUME_YES" = 0 ]; then
+    die "no terminal to ask on. Add --yes to uninstall without questions."
+  fi
+
   for a in "${agents[@]}"; do
     load_agent "$a"
     d="$(agent_data_dir "$a")"
-    if [ -n "$d" ]; then data_dirs+=("$d"); fi
     info "Removing $NAME"
     if command -v podman >/dev/null; then
       podman rm -f "$NAME" >/dev/null 2>&1 || true
-      podman rmi "$IMAGE" >/dev/null 2>&1 || true
-      podman network rm "$NET" >/dev/null 2>&1 || true
+      if podman container exists "$NAME"; then die "the container $NAME can't be removed: podman rm -f $NAME"; fi
+      remove_image "$IMAGE"
+      if podman network exists "$NET" && ! podman network rm "$NET" >/dev/null 2>&1; then
+        echo "    Network $NET is still in use and stays." >&2
+      fi
     fi
+    if [ "$PURGE" = 1 ] && [ -n "$d" ]; then purge_home "$d"; fi
+    remove_link_types
     rm -f "$LAUNCHER" "$DESKTOP_FILE" "$ICON_DIR/$NAME".* "$AGENT_CONFIG" "$OVERRIDE"
     rm -rf "$STATE_DIR"
     rmdir "$AGENT_CONFIG_DIR" 2>/dev/null || true
   done
   # the shared parts go with the last agent
   if [ -z "$(installed_agents)" ]; then
-    if command -v podman >/dev/null; then
-      podman rmi "$BASE_IMAGE" >/dev/null 2>&1 || true
-    fi
+    if command -v podman >/dev/null; then remove_image "$BASE_IMAGE"; fi
     rm -f "$CONFIG"
     rmdir "$CONFIG_DIR" 2>/dev/null || true
   fi
@@ -303,8 +362,13 @@ uninstall() {
   echo
   echo "Done."
   if [ "${#data_dirs[@]}" -gt 0 ]; then
-    echo "Your data (logins, settings, workspaces) is still in:"
-    printf '  %s\n' "${data_dirs[@]}"
+    if [ "$PURGE" = 1 ]; then
+      echo "Your workspaces are still in:"
+      printf '  %s/workspace\n' "${data_dirs[@]}"
+    else
+      echo "Your data (logins, settings, workspaces) is still in:"
+      printf '  %s\n' "${data_dirs[@]}"
+    fi
     echo "Delete those folders yourself if you don't need them anymore."
   fi
 }
@@ -677,9 +741,11 @@ if [ "${#AGENTS[@]}" -eq 0 ]; then
       load_agent "$a"
       if installed "$a"; then options+=("$a=$A_LABEL (update)"); else options+=("$a=$A_LABEL"); fi
     done
+    if [ "${#INSTALLED[@]}" -gt 0 ]; then options+=("uninstall=Uninstall an agent"); fi
     default="installed"
     if [ "${#INSTALLED[@]}" -eq 0 ]; then default="$(agent_names | sed -n 1p)"; fi
     ask_choice choice "Which agent?" "$default" "${options[@]}"
+    if [ "$choice" = uninstall ]; then uninstall; exit 0; fi
     if [ "$choice" = installed ]; then AGENTS=("${INSTALLED[@]}"); else AGENTS=("$choice"); fi
   else
     [ "${#INSTALLED[@]}" -gt 0 ] || die "no agent installed yet. Choose one with --agent ($(agent_names | paste -sd' ' -))."
