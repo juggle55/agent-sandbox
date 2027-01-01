@@ -1,26 +1,57 @@
 # agent-sandbox
 
-Run desktop AI agents for Linux in containers, so the agent and the code it runs can only
-see what you hand it: one working folder, no access to your home directory, your keyring,
-your host's D-Bus or (optionally) your home network.
+**Run AI desktop agents on Linux without giving them your whole computer.** Claude Desktop,
+ChatGPT with Codex, Google Antigravity, OpenCode and Abacus AI run as normal windows on your
+Wayland desktop, but each one lives in its own rootless Podman container. An agent, and the code
+it runs, sees one working folder: not your home directory, not your keyring, not your host's
+D-Bus and, if you like, not your home network.
 
-Supported agents:
+| Agent | Name for `--agent` | Comes from | Status |
+|---|---|---|---|
+| [Claude Desktop](https://claude.com/download) | `claude` | Anthropic's apt repository (GPG-signed) | supported |
+| [Abacus AI Desktop](https://desktop.abacus.ai) | `abacus` | Abacus's update feed (size and SHA-512 checked) | supported |
+| [ChatGPT Desktop](https://learn.chatgpt.com/codex/linux/linux-app) with Codex | `chatgpt` | OpenAI's apt repository (GPG-signed) | new |
+| [Google Antigravity](https://antigravity.google) | `antigravity` | Google's apt repository (GPG-signed) | new |
+| [OpenCode Desktop](https://opencode.ai/desktop) | `opencode` | OpenCode's GitHub releases (SHA-256 checked) | new |
 
-| Agent | Folder | Comes from |
-|---|---|---|
-| [Claude Desktop](https://claude.com/download) | `agents/claude` | Anthropic's apt repository (GPG-signed) |
-| [Abacus AI Desktop](https://desktop.abacus.ai) | `agents/abacus` | Abacus's update feed (size and SHA-512 checked) |
-| [ChatGPT Desktop](https://learn.chatgpt.com/codex/linux/linux-app) with Codex (preview) | `agents/chatgpt` | OpenAI's apt repository (GPG-signed) |
-| [Google Antigravity](https://antigravity.google) | `agents/antigravity` | Google's apt repository (GPG-signed) |
-| [OpenCode Desktop](https://opencode.ai/desktop) | `agents/opencode` | OpenCode's GitHub releases (SHA-256 checked) |
-
-Each agent gets its own container, data folder, network and launcher, so one agent can't
-read another's login or files. The apps show up as normal windows on your Wayland desktop,
-with their own icons.
+*New* means: the image builds and the app starts in the sandbox, but signing in with an account
+hasn't been tested yet. OpenAI itself calls its Linux app a preview.
 
 > **Unofficial.** This is a community project, not affiliated with or endorsed by Anthropic,
-> Abacus.AI, OpenAI, Google or OpenCode's makers. The apps are downloaded from their makers while the images are built; they
-> aren't redistributed here, and their own terms apply.
+> Abacus.AI, OpenAI, Google or OpenCode's makers. The apps are downloaded from their makers while
+> the images are built; they aren't redistributed here, and their own terms apply.
+>
+> It also isn't the Kubernetes project of the same name, see [Similar projects](#similar-projects).
+
+## Quick start
+
+You need Linux with a Wayland session, Podman and `podman-compose`
+([details](#requirements)).
+
+```bash
+git clone https://github.com/juggle55/agent-sandbox ~/agent-sandbox
+cd ~/agent-sandbox
+./install.sh
+```
+
+Pick an agent, answer a few questions (Enter keeps the default) and start it from your app
+menu. Files for the agent go into `~/container/<agent>-sandbox/workspace`.
+
+| I want to | Command |
+|---|---|
+| install another agent | `./install.sh --agent opencode` |
+| update everything | `./install.sh --yes` |
+| change my answers | `./install.sh --reconfigure` |
+| remove an agent | `./install.sh --uninstall` |
+
+## Contents
+
+- [Why](#why) · [Requirements](#requirements) · [Install](#install) · [Sign in](#sign-in) ·
+  [Use](#use) · [Update](#update) · [Uninstall](#uninstall)
+- [What's in the images](#whats-in-the-images) · [How it works](#how-it-works) ·
+  [Adding an agent](#adding-an-agent) · [Containers for tests](#containers-for-tests)
+- [Limitations](#limitations) · [Troubleshooting](#troubleshooting) ·
+  [Similar projects](#similar-projects) · [Files](#files) · [License](#license)
 
 ## Why
 
@@ -40,21 +71,27 @@ agent-sandbox limits that:
 | Root or capabilities | – | none for the app (`cap_drop: ALL`, `no-new-privileges`) |
 | Tools the agent installs | land on your system | stay in the container |
 
+Each agent gets its own container, data folder, network and launcher, so one agent can't read
+another's login or files.
+
+What it doesn't do: protect the data you put into the workspace, or replace a virtual machine.
+The containers share your host's kernel. See [Limitations](#limitations).
+
 ## Requirements
 
 - Linux with a **Wayland** session (GNOME works best; X11 isn't supported)
 - **Podman** (rootless, nothing runs as root) with `podman-compose`. Docker isn't supported.
 - x86_64 or arm64, about 3 GB of disk space for the base image plus 1 to 2 GB per agent
 
+| Distribution | Install Podman |
+|---|---|
+| Debian, Ubuntu | `sudo apt install podman podman-compose` |
+| Fedora | `sudo dnf install podman podman-compose` |
+| Arch | `sudo pacman -S podman podman-compose` |
+
 ## Install
 
-```bash
-git clone <this repository> ~/agent-sandbox
-cd ~/agent-sandbox
-./install.sh
-```
-
-It asks which agent to install, then, on the first run, a few questions for all agents
+`./install.sh` asks which agent to install, then, on the first run, a few questions for all agents
 (Enter keeps the default):
 
 | Question | Default |
@@ -71,31 +108,40 @@ It asks which agent to install, then, on the first run, a few questions for all 
 | Data folder, per agent | `~/container/<agent>-sandbox` |
 
 It then builds the shared base image and the agent's image, checks the sandbox in a
-throwaway container and adds the agent to your app menu ("Claude Sandbox", "Abacus AI
-Sandbox", "ChatGPT Sandbox", "Antigravity Sandbox",
-"OpenCode Sandbox"). Answers are saved in `~/.config/agent-sandbox/config` and
+throwaway container and adds the agent to your app menu, for example as
+"Claude Sandbox". Answers are saved in `~/.config/agent-sandbox/config` and
 `~/.config/<agent>-sandbox/config`.
 
 Keep the project folder outside every data folder: the launchers read `compose.yaml` from
 it on every start, and no container may be able to change that file. `install.sh` refuses
 to run from inside a data folder.
 
+## Sign in
+
+The sign-in page opens in your normal browser. How you get back into the app differs:
+
+| Agent | What to do |
+|---|---|
+| Claude, Abacus AI | Just sign in. The link at the end (`claude://`, `abacusai-desktop://`) leads back to the sandbox. |
+| ChatGPT | Keep the app open, run the command below, enter the code it shows on OpenAI's page, then restart the app. ChatGPT may first want device codes allowed in its security settings. |
+| Antigravity | Choose "Continue with Google", then "Trouble signing in? Enter authorization code". Sign in on the page that opens then and paste its code into the app. |
+| OpenCode | Connect a model provider in the app. |
+
 ```bash
-./install.sh --agent abacus           # install or update one agent (repeatable)
-./install.sh --yes                    # no questions: update all installed agents
-./install.sh --reconfigure            # ask the questions again
-./install.sh --uninstall --agent abacus   # remove launcher, container, image, settings
-./install.sh --uninstall              # the same for all agents (data folders stay)
+podman exec -it chatgpt-sandbox /usr/lib/chatgpt/resources/codex login --device-auth
 ```
+
+ChatGPT and Antigravity need this detour because their normal sign-in returns to a port on
+`localhost`. Your browser looks for that port on the host, but the app listens in the container.
+If a provider's sign-in in OpenCode ends at a `localhost` address, use an API key instead.
 
 ## Use
 
 - **Start:** the agent's entry in the app menu. Starting it again brings the window to the
   front.
-- **Sign in:** the sign-in page opens in your normal browser; the link at the end
-  (`claude://`, `abacusai-desktop://`) comes back to the sandbox.
 - **Files for the agent:** put them into `<data folder>/workspace`. In the container that
-  folder is `~/workspace`.
+  folder is `~/workspace`. OpenCode's default project lies elsewhere, so open `~/workspace`
+  there as the project.
 - **Drag and drop:** works for files from the workspace, and for content that the source app
   sends directly (e.g. an image from a web page). From any other folder only the path arrives,
   which the container can't open. Copy the file into the workspace first.
@@ -121,6 +167,21 @@ builds that day use the cache. The apps quit during the update; your data stays.
 
 Updates offered inside the apps don't work in the container (Abacus AI Desktop would install
 its package with root rights). Use `install.sh` instead.
+
+## Uninstall
+
+```bash
+./install.sh --uninstall                    # asks which agent
+./install.sh --uninstall --agent opencode   # just this one
+```
+
+This removes the agent's launcher, container, image, network and settings. The other agents keep
+working; the shared base image goes with the last one. You are then asked whether to delete the
+container home as well, which holds the login, settings and history. Your workspace is never
+deleted.
+
+Without questions: `--yes` removes the agent you name, or all of them if you name none, and keeps
+the data folders. `--yes --purge` deletes the container homes too. That can't be undone.
 
 ## What's in the images
 
@@ -199,25 +260,16 @@ the internet are reachable.
   address for it; its fingerprint is the one in OpenAI's `install-arch.sh`. If OpenAI changes
   the key, the build stops. OpenAI calls the Linux app a preview and its native Wayland support
   experimental. Elsewhere the app can fall back to XWayland; the container has none.
-  The normal sign-in ends at `127.0.0.1:1455`, which your browser looks for on the host, so it
-  can't get back into the container. Sign in with a device code instead, while the app is open,
-  then restart the app (not tested with an account yet; ChatGPT may first want device codes
-  allowed in its security settings):
-  `podman exec -it chatgpt-sandbox /usr/lib/chatgpt/resources/codex login --device-auth`
 - **Google Antigravity** is the desktop app (`antigravity-app`), not the separate IDE. It comes
   from Google's apt repository; the build stops unless the repository key has the expected
   fingerprint. Google uses that key for all repositories on its Artifact Registry.
-  Sign in with "Continue with Google", then "Trouble signing in? Enter authorization code": the
-  page that opens then shows a code to paste into the app. The first page returns to a port on
-  `localhost`, which your browser can't reach in the container (not tested with an account yet).
 - **OpenCode Desktop** comes from the project's GitHub releases, which name the package's
   SHA-256; `agents/opencode/install-opencode-desktop` stops the build if the package doesn't
   match. Neither is signed, so this is only as trustworthy as the HTTPS connection to GitHub.
   The app isn't built with Electron: it gets no Chromium switches, and a second start reaches
-  it through a socket (`SANDBOX_APP_SOCKET`). It draws in software; for GPU rendering it also needs the extra package `mesa-vulkan-drivers` (not tested).
-  On its first start it downloads its browser engine into the container home. Its default project
-  lies there too, so open `~/workspace` as the project. Signing in to model providers isn't
-  tested yet.
+  it through a socket (`SANDBOX_APP_SOCKET`). It draws in software; for GPU rendering it also
+  needs the extra package `mesa-vulkan-drivers` (not tested).
+  On its first start it downloads its browser engine into the container home.
 
 ### Adding an agent
 
@@ -277,6 +329,8 @@ network access, so only connect containers you'd trust with that.
 
 - **Data can still leave over the internet.** The sandbox protects your host, not the data
   you put into the workspace. Don't keep secrets there that must not leave your machine.
+- **Shared kernel.** A hole in your host's kernel could let an agent out of its container. Use a
+  virtual machine for code you consider hostile.
 - **Wayland only.** The apps can read the clipboard while they have focus, as any app can.
 - **DNS uses your host's resolver**, so local host names still resolve, but connections to
   them are blocked.
@@ -312,6 +366,20 @@ network access, so only connect containers you'd trust with that.
 | Logged out / start over | quit the app, empty `<data folder>/home` |
 
 App logs are in `<data folder>/home/.config/<app name>/logs/`.
+
+## Similar projects
+
+Found in January 2027, from their own descriptions; not tested here.
+
+| Project | Approach | Difference |
+|---|---|---|
+| [sandbox-ai-dev](https://github.com/powerman/sandbox-ai-dev) | separate Linux user or namespaces, also for GUI apps | one shared environment that you set up, not ready-made containers per app |
+| [claude-desktop-hardened-linux](https://github.com/techtoboggan/claude-desktop-hardened-linux) | Claude Desktop in bubblewrap | Claude only; your home stays writable with secrets masked, full network access |
+| [ags (also called agent-sandbox)](https://github.com/thomaspeklak/agent-sandbox) | rootless Podman for Claude Code, Codex, Gemini, OpenCode | for command line agents |
+| [Litterbox](https://github.com/Gerharddc/litterbox) | Podman with Wayland and Landlock | general development environments |
+| [ai-jail](https://github.com/akitaonrails/ai-jail) | bubblewrap, Landlock, seccomp | for command line agents, mainly against accidents |
+| [Docker Sandboxes](https://docs.docker.com/ai/sandboxes/) | a small virtual machine per agent | stronger isolation, for command line agents |
+| [Kubernetes Agent Sandbox](https://agent-sandbox.sigs.k8s.io/) | manages many sandboxes in a cluster | for platforms and servers, not desktops |
 
 ## Files
 
