@@ -5,7 +5,8 @@
 # launcher that uses both. See README.md.
 #
 # What a container gets from the host, here and in the generated file:
-#   - the Wayland socket as a single file (display only)
+#   - the Wayland socket as a single file (unfiltered: what an app can do with it is up to the
+#     compositor)
 #   - the time zone (read-only)
 #   - <data folder>/home       as its home (app data, login, settings)
 #   - <data folder>/workspace  as its working folder
