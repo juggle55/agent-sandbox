@@ -664,7 +664,9 @@ link_allowed() {
     [[ "${host##*.}" =~ ^([0-9]+|0x[0-9a-f]*)$ ]] && return 1
     case "$host" in
       *.localhost|*.localdomain|*.local|*.lan|*.home|*.internal|*.intranet|*.corp|*.private) return 1 ;;
-      *.home.arpa|fritz.box|*.fritz.box) return 1 ;;
+      *.home.arpa|*.test|*.ts.net) return 1 ;;            # ts.net: Tailscale
+      # names that common home routers answer to
+      fritz.box|*.fritz.box|speedport.ip|*.speedport.ip|easy.box|*.easy.box) return 1 ;;
     esac
   fi
   LINK_HOST="$host"
@@ -688,13 +690,17 @@ $(printf '%s' "$shown" | fold -w 80)"
     timeout 120 kdialog --title "$TITLE" --yes-label "Open" --no-label "Don't open" \
       --warningyesno "$text"
   else
-    refused "Install zenity or kdialog, links can't be opened without."
+    refused "Install zenity or kdialog, links can't be opened without." "$url"
     return 1
   fi
 }
 
+# refused "reason" ["link"]: the link goes into the log only, shortened and with everything
+# unusual escaped, because the container chose it. The log stops growing at 1 MB.
 refused() {
-  echo "$(date '+%F %T') link not opened: $1" >> "$LOG"
+  if [ "$(stat -c %s "$LOG" 2>/dev/null || echo 0)" -lt 1048576 ]; then
+    printf '%s link not opened: %s %q\n' "$(date '+%F %T')" "$1" "${2:0:200}" >> "$LOG"
+  fi
   if command -v notify-send >/dev/null; then notify-send "$TITLE" "Link not opened. $1" || true; fi
 }
 
@@ -718,7 +724,7 @@ url_watcher() {
       # 3>&- 9>&-: a browser started here must not inherit the pipe and the lock. It would keep
       # the lock after the container is gone, and the next start would have no url_watcher.
       if ! link_allowed "$url"; then
-        refused "It leads to your computer or home network, or isn't a valid web address." 3>&- 9>&-
+        refused "It leads to your computer or home network, or isn't a valid web address." "$url" 3>&- 9>&-
       elif confirm_link "$url" 3>&- 9>&-; then
         xdg-open "$url" >/dev/null 2>&1 3>&- 9>&- || true
       else
@@ -824,8 +830,6 @@ if [ "$UNINSTALL" = 1 ]; then uninstall; exit 0; fi
 
 load_config
 check_podman
-check_desktop
-check_dialog
 
 # Which agents
 if [ "${#AGENTS[@]}" -eq 0 ]; then
@@ -849,6 +853,10 @@ if [ "${#AGENTS[@]}" -eq 0 ]; then
   fi
 fi
 mapfile -t AGENTS < <(printf '%s\n' "${AGENTS[@]}" | awk '!seen[$0]++')
+
+# After the menu, so that uninstalling from it doesn't ask
+check_desktop
+check_dialog
 
 if [ "$HAVE_CONFIG" = 0 ] || [ "$RECONFIGURE" = 1 ]; then
   if interactive; then

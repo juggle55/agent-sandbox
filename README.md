@@ -94,8 +94,8 @@ The containers share your host's kernel. See [Limitations](#limitations).
 ## Install
 
 `./install.sh` asks which agent to install, then, on the first run, a few questions for all agents
-(Enter keeps the default). On a desktop other than GNOME it first warns you and asks whether to
-go on:
+(Enter keeps the default). On a desktop other than GNOME it warns you before that and asks
+whether to go on:
 
 | Question | Default |
 |---|---|
@@ -121,7 +121,8 @@ to run from inside a data folder.
 
 ## Sign in
 
-The sign-in page opens in your normal browser, after you agree in a dialog. How you get back into the app differs:
+The sign-in page opens in your normal browser, after you agree in a dialog. How you get back
+into the app differs:
 
 | Agent | What to do |
 |---|---|
@@ -169,6 +170,9 @@ whose password is stored next to it, so whoever can read that folder can use the
 Run `./install.sh` again (or `./install.sh --yes` for all installed agents). The first build
 of a day fetches the latest apps, Debian packages, Node patch release, uv and corepack; later
 builds that day use the cache. The apps quit during the update; your data stays.
+
+After you pull a new version of this project, run `./install.sh --yes` as well: the launchers are
+written during the install, so changes such as the dialog for links only arrive that way.
 
 Updates offered inside the apps don't work in the container (Abacus AI Desktop would install
 its package with root rights). Use `install.sh` instead.
