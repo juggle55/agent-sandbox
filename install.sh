@@ -195,10 +195,10 @@ ask_text() {
 
 # --- Shared settings ------------------------------------------------------------------------
 
-CONFIG_KEYS=(COLOR_SCHEME BUTTON_LAYOUT LOCALE BLOCK_LAN NESTED_SANDBOX CONTAINERS CHROMIUM GPU EXTRA_PACKAGES)
+CONFIG_KEYS=(COLOR_SCHEME BUTTON_LAYOUT LOCALE BLOCK_LAN NESTED_SANDBOX CONTAINERS CHROMIUM GPU EXTRA_PACKAGES WAYLAND_RISK_OK)
 HAVE_CONFIG=0
 COLOR_SCHEME="" BUTTON_LAYOUT="" LOCALE="" BLOCK_LAN="" NESTED_SANDBOX="" CONTAINERS=""
-CHROMIUM="" GPU="" EXTRA_PACKAGES=""
+CHROMIUM="" GPU="" EXTRA_PACKAGES="" WAYLAND_RISK_OK=""
 
 # Plain KEY=value lines; read as data, never executed. Before the project covered more than
 # one agent, everything lived in ~/.config/claude-sandbox/config; it is taken over from there.
@@ -208,7 +208,7 @@ load_config() {
   [ -f "$file" ] || return 0
   while IFS='=' read -r key value; do
     case "$key" in
-      COLOR_SCHEME|BUTTON_LAYOUT|LOCALE|BLOCK_LAN|NESTED_SANDBOX|CONTAINERS|CHROMIUM|GPU|EXTRA_PACKAGES)
+      COLOR_SCHEME|BUTTON_LAYOUT|LOCALE|BLOCK_LAN|NESTED_SANDBOX|CONTAINERS|CHROMIUM|GPU|EXTRA_PACKAGES|WAYLAND_RISK_OK)
         printf -v "$key" '%s' "$value" ;;
     esac
   done < "$file"
@@ -242,7 +242,7 @@ validate_config() {
   esac
   [[ "$LOCALE" =~ ^(C\.UTF-8|[A-Za-z]+(_[A-Za-z]+)?\.UTF-8(@[a-z]+)?)$ ]] || die "invalid LOCALE: $LOCALE"
   local flag
-  for flag in BLOCK_LAN NESTED_SANDBOX CONTAINERS CHROMIUM GPU; do
+  for flag in BLOCK_LAN NESTED_SANDBOX CONTAINERS CHROMIUM GPU WAYLAND_RISK_OK; do
     case "${!flag}" in yes|no) ;; *) die "$flag must be yes or no" ;; esac
   done
   [[ "$EXTRA_PACKAGES" =~ ^[a-z0-9.+\ -]*$ ]] || die "EXTRA_PACKAGES: only Debian package names, separated by spaces"
@@ -270,6 +270,33 @@ check_podman() {
   command -v podman >/dev/null || die "Podman not found. Install podman and podman-compose."
   podman compose version >/dev/null 2>&1 ||
     die "'podman compose' doesn't work. Install podman-compose."
+}
+
+# --- Desktop --------------------------------------------------------------------------------
+
+# The container gets the host's Wayland socket unfiltered. What an app can do with it is up to
+# the compositor: some let every app record the screen, type into other windows and read the
+# clipboard at any time. GNOME doesn't offer apps those protocols. Elsewhere you decide, once.
+check_desktop() {
+  case ":${XDG_CURRENT_DESKTOP:-}:" in *:GNOME:*) return 0 ;; esac
+  if [ "$WAYLAND_RISK_OK" = yes ] && [ "$RECONFIGURE" = 0 ]; then return 0; fi
+  {
+    echo
+    echo "Warning: this desktop (${XDG_CURRENT_DESKTOP:-unknown}) isn't GNOME."
+    echo "Some Wayland compositors (e.g. niri, and others with the wlroots protocols) let every app"
+    echo "record the screen, type into other windows and read the clipboard. An agent could use"
+    echo "that to leave the sandbox. See Limitations in README.md."
+  } >&2
+  if ! interactive; then echo "Continuing, because you chose not to be asked." >&2; return 0; fi
+  ask_yes WAYLAND_RISK_OK "Install anyway?" no
+  [ "$WAYLAND_RISK_OK" = yes ] || { echo "Nothing was changed."; exit 1; }
+}
+
+# The launcher asks before it opens a link from the container; it needs a program for that
+check_dialog() {
+  if command -v zenity >/dev/null || command -v kdialog >/dev/null; then return 0; fi
+  echo "Warning: neither zenity nor kdialog found. Links from the apps, sign-in pages included," >&2
+  echo "won't open until you install one of them." >&2
 }
 
 # --- Uninstall ------------------------------------------------------------------------------
@@ -587,8 +614,8 @@ for a in glob.glob("/usr/lib/*/resources/app.asar") + glob.glob("/opt/*/resource
     echo '# running window to the front. An argument (e.g. a login link after signing in in the'
     echo '# browser) is passed to the app.'
     echo 'set -Eeuo pipefail'
-    printf 'NAME=%q\nTITLE=%q\nDATA_DIR=%q\nCOMPOSE_BASE=%q\nCOMPOSE_OVERRIDE=%q\n' \
-      "$NAME" "$A_TITLE" "$DATA_DIR" "$PROJECT_DIR/compose.yaml" "$OVERRIDE"
+    printf 'NAME=%q\nTITLE=%q\nDATA_DIR=%q\nCOMPOSE_BASE=%q\nCOMPOSE_OVERRIDE=%q\nBLOCK_LAN=%q\n' \
+      "$NAME" "$A_TITLE" "$DATA_DIR" "$PROJECT_DIR/compose.yaml" "$OVERRIDE" "$BLOCK_LAN"
     cat <<'EOF'
 FIFO="$DATA_DIR/home/.agent-sandbox-open-url"
 STATE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/$NAME"
@@ -612,8 +639,67 @@ trap 'fail "Could not start $TITLE. Details: $LOG"' ERR
 compose() { podman compose -p "$NAME" -f "$COMPOSE_BASE" -f "$COMPOSE_OVERRIDE" "$@"; }
 running() { [ "$(podman inspect -f '{{.State.Running}}' "$NAME" 2>/dev/null)" = "true" ]; }
 
-# Opens links that the container asks for through the pipe in its home, in the host browser.
-# http(s) only, one line without whitespace or control characters, at most one per second.
+# Sets LINK_HOST if the link is one the launcher may offer to open, fails otherwise.
+# http(s) only, and only characters a URL may contain: no spaces, control characters,
+# backslashes or Unicode, which could make the dialog show something else than the browser opens.
+# With the home network block on, the host browser must not become a way around it: no IP
+# addresses in any notation (127.1, 0x7f.1, 2130706433, [::1]), no names without a dot
+# (localhost, router) and no names that are only used in local networks.
+# A public name can still lead to a private address. That is why the user is asked as well.
+link_allowed() {
+  local url="$1" host LC_ALL=C          # C: A-Z means just the ASCII letters
+  local url_re='^[Hh][Tt][Tt][Pp][Ss]?://[][A-Za-z0-9._~:/?#@!$&'"'"'()*+,;=%-]+$'
+  local name_re='^[a-z0-9_-]+(\.[a-z0-9_-]+)+$'
+  LINK_HOST=""
+  [ "${#url}" -le 4096 ] && [[ "$url" =~ $url_re ]] || return 1
+  host="${url#*://}"
+  host="${host%%[/?#]*}"
+  case "$host" in ""|*@*) return 1 ;; esac       # https://bank.example@evil.example/
+  host="${host,,}"
+  if [ "$BLOCK_LAN" = yes ]; then
+    if [[ "$host" =~ ^(.*):[0-9]*$ ]]; then host="${BASH_REMATCH[1]}"; fi
+    host="${host%.}"
+    [[ "$host" =~ $name_re ]] || return 1
+    # browsers read a name whose last part is a number as an IPv4 address
+    [[ "${host##*.}" =~ ^([0-9]+|0x[0-9a-f]*)$ ]] && return 1
+    case "$host" in
+      *.localhost|*.localdomain|*.local|*.lan|*.home|*.internal|*.intranet|*.corp|*.private) return 1 ;;
+      *.home.arpa|fritz.box|*.fritz.box) return 1 ;;
+    esac
+  fi
+  LINK_HOST="$host"
+}
+
+# Asks in a dialog on the host, outside the container's reach. No answer within two minutes, or
+# no program to ask with, means no.
+confirm_link() {
+  local url="$1" shown text
+  shown="${url:0:600}"
+  if [ "${#url}" -gt 600 ]; then shown+=" ... (${#url} characters in total)"; fi
+  text="$TITLE wants to open this link in your browser:
+
+$LINK_HOST
+
+$(printf '%s' "$shown" | fold -w 80)"
+  if command -v zenity >/dev/null; then
+    timeout 120 zenity --question --no-markup --default-cancel --title="$TITLE" \
+      --ok-label="Open" --cancel-label="Don't open" --text="$text"
+  elif command -v kdialog >/dev/null; then
+    timeout 120 kdialog --title "$TITLE" --yes-label "Open" --no-label "Don't open" \
+      --warningyesno "$text"
+  else
+    refused "Install zenity or kdialog, links can't be opened without."
+    return 1
+  fi
+}
+
+refused() {
+  echo "$(date '+%F %T') link not opened: $1" >> "$LOG"
+  if command -v notify-send >/dev/null; then notify-send "$TITLE" "Link not opened. $1" || true; fi
+}
+
+# Opens links that the container asks for through the pipe in its home, in the host browser,
+# after asking. One line per link, at most one per second.
 # Runs in the background while the container runs, never twice.
 url_watcher() {
   trap - ERR
@@ -629,10 +715,18 @@ url_watcher() {
   until running || [ "$i" -ge 60 ]; do sleep 1; i=$((i + 1)); done
   while running; do
     if IFS= read -r -t 5 url <&3; then
-      if [ "${#url}" -le 4096 ] && [[ "$url" =~ ^https?://[^[:space:][:cntrl:]]+$ ]]; then
-        xdg-open "$url" >/dev/null 2>&1 || true
-        sleep 1
+      # 3>&- 9>&-: a browser started here must not inherit the pipe and the lock. It would keep
+      # the lock after the container is gone, and the next start would have no url_watcher.
+      if ! link_allowed "$url"; then
+        refused "It leads to your computer or home network, or isn't a valid web address." 3>&- 9>&-
+      elif confirm_link "$url" 3>&- 9>&-; then
+        xdg-open "$url" >/dev/null 2>&1 3>&- 9>&- || true
+      else
+        # drop what has queued up meanwhile, so a no isn't followed by a pile of dialogs
+        i=0
+        while [ "$i" -lt 1000 ] && IFS= read -r -t 0.1 _ <&3; do i=$((i + 1)); done
       fi
+      sleep 1
     fi
   done
 }
@@ -730,6 +824,8 @@ if [ "$UNINSTALL" = 1 ]; then uninstall; exit 0; fi
 
 load_config
 check_podman
+check_desktop
+check_dialog
 
 # Which agents
 if [ "${#AGENTS[@]}" -eq 0 ]; then
@@ -790,6 +886,7 @@ if [ "$HAVE_CONFIG" = 0 ] || [ "$RECONFIGURE" = 1 ]; then
 fi
 NESTED_SANDBOX="${NESTED_SANDBOX:-yes}"
 CONTAINERS="${CONTAINERS:-no}"
+WAYLAND_RISK_OK="${WAYLAND_RISK_OK:-no}"
 # Podman inside needs seccomp.json and the unmasked /proc as well
 if [ "$NESTED_SANDBOX" != yes ]; then CONTAINERS=no; fi
 validate_config

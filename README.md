@@ -66,7 +66,7 @@ agent-sandbox limits that:
 |---|---|---|
 | Your home directory | everything | only the agent's data folder (see below) |
 | Keyring, host D-Bus | yes | no; a private D-Bus and keyring inside |
-| Home network, the host's own services, other agents | yes | blocked (optional) |
+| Home network, the host's own services, other agents | yes | blocked (optional); links open in your host browser only after you agree |
 | Internet | yes | yes |
 | Root or capabilities | – | none for the app (`cap_drop: ALL`, `no-new-privileges`) |
 | Tools the agent installs | land on your system | stay in the container |
@@ -79,20 +79,23 @@ The containers share your host's kernel. See [Limitations](#limitations).
 
 ## Requirements
 
-- Linux with a **Wayland** session (GNOME works best; X11 isn't supported)
+- Linux with a **Wayland** session (X11 isn't supported). GNOME is recommended; on other
+  desktops the sandbox can be weaker, see [Limitations](#limitations).
 - **Podman** (rootless, nothing runs as root) with `podman-compose`. Docker isn't supported.
+- `zenity` or `kdialog`: the launcher asks with it before it opens a link
 - x86_64 or arm64, about 3 GB of disk space for the base image plus 1 to 2 GB per agent
 
-| Distribution | Install Podman |
+| Distribution | Install |
 |---|---|
-| Debian, Ubuntu | `sudo apt install podman podman-compose` |
-| Fedora | `sudo dnf install podman podman-compose` |
-| Arch | `sudo pacman -S podman podman-compose` |
+| Debian, Ubuntu | `sudo apt install podman podman-compose zenity` |
+| Fedora | `sudo dnf install podman podman-compose zenity` |
+| Arch | `sudo pacman -S podman podman-compose zenity` |
 
 ## Install
 
 `./install.sh` asks which agent to install, then, on the first run, a few questions for all agents
-(Enter keeps the default):
+(Enter keeps the default). On a desktop other than GNOME it first warns you and asks whether to
+go on:
 
 | Question | Default |
 |---|---|
@@ -118,7 +121,7 @@ to run from inside a data folder.
 
 ## Sign in
 
-The sign-in page opens in your normal browser. How you get back into the app differs:
+The sign-in page opens in your normal browser, after you agree in a dialog. How you get back into the app differs:
 
 | Agent | What to do |
 |---|---|
@@ -145,7 +148,9 @@ If a provider's sign-in in OpenCode ends at a `localhost` address, use an API ke
 - **Drag and drop:** works for files from the workspace, and for content that the source app
   sends directly (e.g. an image from a web page). From any other folder only the path arrives,
   which the container can't open. Copy the file into the workspace first.
-- **Links** from the app open in your host browser (http and https only).
+- **Links** from the app open in your host browser (http and https only). A dialog shows the
+  address first. With the home network block on, links to IP addresses and local names such as
+  `localhost` or `router.lan` are refused.
 - **Terminal:** the app's own terminal panel runs inside the container.
 
 ### Data folder
@@ -218,7 +223,9 @@ the internet are reachable.
   xdg-desktop-portal. Nautilus is registered as the portal's FileChooser backend, which gives
   the current GTK 4 dialog.
 - **Links:** `xdg-open` in the container writes http(s) links into a pipe in the container
-  home; the launcher on the host reads it and opens only well-formed http(s) URLs.
+  home; the launcher on the host reads it, drops everything but well-formed http(s) URLs (and, with
+  the network block, those with an IP address or a local name) and asks you in a dialog before it
+  opens one.
 - **Network block:** private (RFC 1918), link-local and CGNAT ranges get no usable route.
   Each agent has a network of its own (`<agent>-sandbox-net`) whose routes for those ranges
   point to a gateway that doesn't exist. The agents' networks lie in 10.0.0.0/8 too, so they
@@ -331,7 +338,18 @@ network access, so only connect containers you'd trust with that.
   you put into the workspace. Don't keep secrets there that must not leave your machine.
 - **Shared kernel.** A hole in your host's kernel could let an agent out of its container. Use a
   virtual machine for code you consider hostile.
-- **Wayland only.** The apps can read the clipboard while they have focus, as any app can.
+- **The workspace leads back to your computer.** An agent can leave files there that run later
+  on the host: Git hooks and settings in `.git`, scripts in `package.json` or a Makefile, editor
+  tasks, `.envrc`. Check them before you use the folder outside the sandbox, or run builds and
+  tests only inside it.
+- **Links leave through your browser.** It isn't covered by the network block. A public name can
+  lead to an address in your home network, and a link can carry data out. Read the address in the
+  dialog and refuse links you didn't ask for.
+- **Wayland only, and the socket isn't filtered.** What an app can do with it is up to your
+  compositor. On GNOME, apps can read the clipboard while they have focus. Others, e.g. niri and
+  compositors with the wlroots protocols, may let every app record the screen, type into other
+  windows and read the clipboard at any time, which is enough to leave the sandbox. `install.sh`
+  warns you if your desktop isn't GNOME.
 - **DNS uses your host's resolver**, so local host names still resolve, but connections to
   them are blocked.
 - **IPv4 only** for the network block; the container networks are created without IPv6.
@@ -360,6 +378,7 @@ network access, so only connect containers you'd trust with that.
 | `podman network create` fails: subnet in use | change `NET_PREFIX` in `agents/<agent>/agent.conf` |
 | The sandbox check fails | read its message; for Podman, other containers on `<agent>-sandbox-net` keep an old network alive |
 | Abacus build stops at "SHA-512 doesn't match" | try again later (the feed and the package can briefly disagree during a release); never skip the check |
+| Links or the sign-in page don't open | install `zenity` or `kdialog`; refused links are in `~/.cache/<agent>-sandbox/launcher.log` |
 | File dialog takes about 25 s to open | report it; the portal and Nautilus waited for each other |
 | "containers for tests don't work" during the install | the lines below it say why; `/dev/net/tun` missing: `sudo modprobe tun`, then run `install.sh` again |
 | Wrong icon in the dock | `APP_ID=<app id> ./install.sh --agent <agent>`; to keep it, set `APP_ID` in `agents/<agent>/agent.conf` |
